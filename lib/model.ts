@@ -105,8 +105,21 @@ export function classify(snapshot: Snapshot): Map<string, { cls: Class; reason: 
 
 // ---------- comps regression (OLS with a small ridge, closed form) ----------
 
-export type TermGroup = 'tvl' | 'growth' | 'age' | 'category';
+export type TermGroup = 'tvl' | 'growth' | 'age' | 'category' | 'chains' | 'concentration' | 'hierarchy' | 'curator';
 export interface TermSet { name: string; groups: TermGroup[] }
+
+// v2 candidate families: rare categories merged into their parent family, so a
+// protocol is never scored on a dummy its own category cannot fill. Families are
+// formed from the snapshot's real category names; a family only earns a dummy
+// when its train count reaches the same n>=8 rule as single categories.
+export const FAMILIES: Record<string, string[]> = {
+  Yield: ['Yield', 'Yield Aggregator'],
+  Staking: ['Liquid Staking', 'Liquid Restaking', 'Restaked BTC', 'Staking Pool'],
+  Bridge: ['Bridge', 'Canonical Bridge', 'Cross Chain Bridge'],
+  Lending: ['Lending', 'Uncollateralized Lending', 'Collateral Management'],
+};
+
+export const CURATOR_CATEGORIES = new Set(['Risk Curators', 'Onchain Capital Allocator']);
 
 export const TERM_SETS: TermSet[] = [
   { name: 'tvl', groups: ['tvl'] },
@@ -115,16 +128,49 @@ export const TERM_SETS: TermSet[] = [
   { name: 'tvl+growth+age', groups: ['tvl', 'growth', 'age'] },
   { name: 'tvl+category', groups: ['tvl', 'category'] },
   { name: 'tvl+growth+age+category', groups: ['tvl', 'growth', 'age', 'category'] },
+  // v2 candidates: each new group is tested alone and with the v1 winner.
+  { name: 'tvl+chains', groups: ['tvl', 'chains'] },
+  { name: 'tvl+concentration', groups: ['tvl', 'concentration'] },
+  { name: 'tvl+curator', groups: ['tvl', 'curator'] },
+  { name: 'tvl+hierarchy', groups: ['tvl', 'hierarchy'] },
+  { name: 'tvl+category+chains', groups: ['tvl', 'category', 'chains'] },
+  { name: 'tvl+category+concentration', groups: ['tvl', 'category', 'concentration'] },
+  { name: 'tvl+category+curator', groups: ['tvl', 'category', 'curator'] },
+  { name: 'tvl+category+chains+concentration', groups: ['tvl', 'category', 'chains', 'concentration'] },
+  { name: 'tvl+category+chains+curator', groups: ['tvl', 'category', 'chains', 'curator'] },
+  { name: 'tvl+category+concentration+curator', groups: ['tvl', 'category', 'concentration', 'curator'] },
+  { name: 'tvl+hierarchy+chains+concentration', groups: ['tvl', 'hierarchy', 'chains', 'concentration'] },
+  { name: 'tvl+category+chains+concentration+curator', groups: ['tvl', 'category', 'chains', 'concentration', 'curator'] },
 ];
 
-interface Design { cats: string[]; medianAge: number }
+interface Design {
+  cats: string[]; medianAge: number;
+  families: string[]; catTvl: Map<string, number>; totalTvl: number;
+}
 
 function designFor(train: Proto[], asOf: string): Design {
   const counts = new Map<string, number>();
-  for (const p of train) if (p.category) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+  const catTvl = new Map<string, number>();
+  let totalTvl = 0;
+  for (const p of train) {
+    if (p.category) counts.set(p.category, (counts.get(p.category) ?? 0) + 1);
+    if (p.category) catTvl.set(p.category, (catTvl.get(p.category) ?? 0) + p.tvl_usd);
+    totalTvl += p.tvl_usd;
+  }
   const cats = [...counts.entries()].filter(([, n]) => n >= 8).map(([c]) => c).sort();
+  const famCounts = new Map<string, number>();
+  for (const [fam, members] of Object.entries(FAMILIES)) {
+    famCounts.set(fam, members.reduce((s, m) => s + (counts.get(m) ?? 0), 0));
+  }
+  const families = [...famCounts.entries()].filter(([, n]) => n >= 8).map(([f]) => f).sort();
   const ages = train.map((p) => ageDays(asOf, p.listed_at)).filter((a): a is number => a !== null);
-  return { cats, medianAge: ages.length ? median(ages) : 730 };
+  return { cats, medianAge: ages.length ? median(ages) : 730, families, catTvl, totalTvl };
+}
+
+function familyOf(p: Proto): string | null {
+  if (p.category === null) return null;
+  for (const [fam, members] of Object.entries(FAMILIES)) if (members.includes(p.category)) return fam;
+  return null;
 }
 
 function features(p: Proto, asOf: string, groups: TermGroup[], d: Design): number[] {
@@ -132,6 +178,19 @@ function features(p: Proto, asOf: string, groups: TermGroup[], d: Design): numbe
   if (groups.includes('growth')) x.push(clamp(p.change_7d ?? 0, -90, 300) / 100);
   if (groups.includes('age')) x.push(Math.log10(1 + (ageDays(asOf, p.listed_at) ?? d.medianAge)));
   if (groups.includes('category')) for (const c of d.cats) x.push(p.category === c ? 1 : 0);
+  if (groups.includes('chains')) x.push(Math.log10(1 + p.chains.length));
+  if (groups.includes('concentration')) {
+    // Share of the protocol's own category TVL (train totals): a big fish in a
+    // small category scores differently from a small fish in a huge one. Clamped
+    // to [-4, 0]; an unseen category falls back to the whole-train share.
+    const catTotal = p.category === null ? d.totalTvl : (d.catTvl.get(p.category) ?? d.totalTvl);
+    x.push(clamp(Math.log10(Math.max(1e-4, p.tvl_usd / Math.max(1, catTotal))), -4, 0));
+  }
+  if (groups.includes('hierarchy')) {
+    const fam = familyOf(p);
+    for (const f of d.families) x.push(fam === f ? 1 : 0);
+  }
+  if (groups.includes('curator')) x.push(p.category !== null && CURATOR_CATEGORIES.has(p.category) ? 1 : 0);
   return x;
 }
 

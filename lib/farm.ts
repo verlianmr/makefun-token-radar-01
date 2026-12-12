@@ -6,13 +6,17 @@
 //   - a launch, if it comes, puts 5% of the implied value toward early users, and one active
 //     wallet's expected share of that pool is 0.1%. Expected value = implied x odds x 5% x
 //     0.1%. Verdict: FARM when expected value clears 1.5x the plan's cost, THIN when it
-//     clears the cost, SKIP when it does not.
+//     clears the cost, SKIP when it does not. The verdict step also reports the
+//     break-even week and the verdicts under a 1% and a 10% allocation, so a reader
+//     can see which verdicts survive a thinner or richer launch.
 
 import type { Proto } from './model.ts';
 
 export interface FarmPlan {
   steps: string[]; capital_usd: number; cost_usd: number; weeks: number;
   expected_usd: number; verdict: 'FARM' | 'THIN' | 'SKIP';
+  expected_1pct_usd: number; verdict_1pct: 'FARM' | 'THIN' | 'SKIP';
+  expected_10pct_usd: number; verdict_10pct: 'FARM' | 'THIN' | 'SKIP';
 }
 
 const GAS_PER_TX = 8;
@@ -52,7 +56,14 @@ function coreAction(p: Proto): string {
   }
 }
 
-export function farmPlan(p: Proto, implied: number, odds: number): FarmPlan {
+function verdictFor(expected: number, cost: number): FarmPlan['verdict'] {
+  return expected >= 1.5 * cost ? 'FARM' : expected >= cost ? 'THIN' : 'SKIP';
+}
+
+/** allocShare is the community-allocation assumption under test; the board's
+ *  verdict always uses the stated 5%, while 1% and 10% are reported beside it
+ *  so the reader can see which verdicts survive a thinner or richer launch. */
+export function farmPlan(p: Proto, implied: number, odds: number, allocShare: number = ALLOC_SHARE): FarmPlan {
   const capital = capitalFor(p.tvl_usd);
   const weeks = weeksFor(odds);
   const chains = Math.max(1, p.chains.length);
@@ -60,9 +71,19 @@ export function farmPlan(p: Proto, implied: number, odds: number): FarmPlan {
   const bridgeCost = chains > 1 ? 12 * (chains - 1) : 0;
   const weeklyGas = GAS_PER_TX * TX_PER_WEEK;
   const cost = Math.round(bridgeCost + weeklyGas * weeks);
-  const expected = implied * odds * ALLOC_SHARE * WALLET_SHARE;
-  const verdict: FarmPlan['verdict'] = expected >= 1.5 * cost ? 'FARM' : expected >= cost ? 'THIN' : 'SKIP';
+  const expected = implied * odds * allocShare * WALLET_SHARE;
+  const verdict = verdictFor(expected, cost);
   const oddsPct = Math.round(odds * 100);
+  // Sensitivity: the same plan, same cost, under a 1% and a 10% allocation.
+  const expected1 = implied * odds * 0.01 * WALLET_SHARE;
+  const expected10 = implied * odds * 0.10 * WALLET_SHARE;
+  // Break-even: weeks of farming at this expected value before the plan's cost
+  // is covered. Past the plan's own length it never breaks even at these odds.
+  const weeklyExpected = expected / weeks;
+  const breakEvenWeeks = weeklyExpected > 0 ? cost / weeklyExpected : Infinity;
+  const breakEven = breakEvenWeeks <= weeks
+    ? `breaks even after about ${Math.max(1, Math.round(breakEvenWeeks))} weeks at these odds`
+    : `does not break even inside the ${weeks}-week plan at these odds`;
 
   const steps: string[] = [
     `Set up one wallet for ${p.name} and fund it on ${mainChain} with ${money(capital)} of working capital; bridging in costs about ${money(Math.max(6, bridgeCost || 6))} and an evening of setup.`,
@@ -73,9 +94,14 @@ export function farmPlan(p: Proto, implied: number, odds: number): FarmPlan {
       : `Deepen on ${mainChain} instead of spreading thin: raise the position by a quarter at week 3 if the first weeks tracked cleanly, at the same weekly gas budget.`,
     `Checkpoint at week ${Math.max(2, Math.floor(weeks / 2))}: check ${p.name}'s own points, season or activity page if it runs one, and its governance forum; a launch here is a judgement call, and this board gives it ${oddsPct}% token odds from its peers' record.`,
     `Exit or claim: if a token launches, claim in the first window and sell into the opening liquidity; if nothing has launched by week ${weeks}, wind the position down over one week, recovering the capital less the ${money(cost)} the plan spent.`,
-    `Verdict ${verdict}: expected value ${money(expected)} (implied ${money(implied)} x ${oddsPct}% odds x 5% community allocation x 0.1% one-wallet share) against ${money(cost)} of cost over ${weeks} weeks.`,
+    `Verdict ${verdict}: expected value ${money(expected)} (implied ${money(implied)} x ${oddsPct}% odds x 5% community allocation x 0.1% one-wallet share) against ${money(cost)} of cost over ${weeks} weeks; ${breakEven}. Under a 1% allocation the verdict would be ${verdictFor(expected1, cost)} (${money(expected1)}), under 10% it would be ${verdictFor(expected10, cost)} (${money(expected10)}).`,
   ];
-  return { steps, capital_usd: capital, cost_usd: cost, weeks, expected_usd: Math.round(expected), verdict };
+  return {
+    steps, capital_usd: capital, cost_usd: cost, weeks,
+    expected_usd: Math.round(expected), verdict,
+    expected_1pct_usd: Math.round(expected1), verdict_1pct: verdictFor(expected1, cost),
+    expected_10pct_usd: Math.round(expected10), verdict_10pct: verdictFor(expected10, cost),
+  };
 }
 
 export { money };
