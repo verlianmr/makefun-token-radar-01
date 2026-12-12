@@ -11,7 +11,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSyn
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  ablate, ageDays, classify, fitModel, fitOdds, hasToken, oddsOf, parseSnapshot, predict, rankRanges,
+  ablate, ageDays, classify, CURATOR_CATEGORIES, fitModel, fitOdds, hasToken, oddsOf, parseSnapshot, predict, rankRanges,
   type Proto, type Snapshot,
 } from './lib/model.ts';
 import { farmPlan } from './lib/farm.ts';
@@ -41,6 +41,23 @@ const asOf = snapshot.as_of;
 const train = snapshot.protocols.filter((p) => (p.mcap_usd ?? 0) > 0);
 const ablation = ablate(train, asOf);
 const fit = fitModel(train, asOf, ablation.best.groups);
+// Curator calibration check (v2 gap 5b): median actual/predicted for the traded
+// curators vs the rest of train. A systematic gap here is what a curator term or
+// a separate calibration would have to fix; the ablation table decides it.
+const curatorCal = (() => {
+  const med = (xs: number[]): number | null => {
+    if (!xs.length) return null;
+    const s = [...xs].sort((a, b) => a - b);
+    return s[Math.floor(s.length / 2)]!;
+  };
+  const round3 = (x: number | null): number | null => (x === null ? null : Math.round(x * 1000) / 1000);
+  const cur: number[] = [], oth: number[] = [];
+  for (const p of train) {
+    const ratio = (p.mcap_usd ?? 1) / Math.max(1, predict(fit, p, asOf));
+    if (p.category !== null && CURATOR_CATEGORIES.has(p.category)) cur.push(ratio); else oth.push(ratio);
+  }
+  return { curator_n: cur.length, curator_median_ratio: round3(med(cur)), other_median_ratio: round3(med(oth)) };
+})();
 const oddsModel = fitOdds(snapshot);
 const classes = classify(snapshot);
 
@@ -53,7 +70,9 @@ interface Row {
   slug: string; name: string; rank: number; implied_value_usd: number; farm_steps: string[];
   cls: string; category: string | null; chains: string[]; tvl_usd: number; change_7d: number | null;
   age_days: number | null; token_odds: number; rank_lo: number; rank_hi: number;
-  verdict: string; cost_usd: number; weeks: number; expected_usd: number; capital_usd: number;
+  verdict: string; verdict_1pct: string; verdict_10pct: string;
+  cost_usd: number; weeks: number; expected_usd: number; expected_1pct_usd: number; expected_10pct_usd: number;
+  capital_usd: number;
 }
 
 const baseImplied = new Map<string, number>();
@@ -71,8 +90,10 @@ const rows: Row[] = boardProtos
       cls: classes.get(p.slug)!.cls, category: p.category, chains: p.chains, tvl_usd: p.tvl_usd,
       change_7d: p.change_7d === null ? null : Math.round(p.change_7d * 100) / 100,
       age_days: ageDays(asOf, p.listed_at), token_odds: Math.round(odds * 1000) / 10,
-      rank_lo: r.lo, rank_hi: r.hi, verdict: plan.verdict, cost_usd: plan.cost_usd, weeks: plan.weeks,
-      expected_usd: plan.expected_usd, capital_usd: plan.capital_usd,
+      rank_lo: r.lo, rank_hi: r.hi, verdict: plan.verdict, verdict_1pct: plan.verdict_1pct, verdict_10pct: plan.verdict_10pct,
+      cost_usd: plan.cost_usd, weeks: plan.weeks,
+      expected_usd: plan.expected_usd, expected_1pct_usd: plan.expected_1pct_usd, expected_10pct_usd: plan.expected_10pct_usd,
+      capital_usd: plan.capital_usd,
     };
   })
   .sort((a, b) => b.implied_value_usd - a.implied_value_usd || a.slug.localeCompare(b.slug));
@@ -128,6 +149,7 @@ const radar = {
       fold_b_err: Math.round(ablation.rows.find((r) => r.terms === ablation.best.name)!.foldB.medianAbsLogErr * 1000) / 1000,
     },
     odds_global: Math.round(oddsModel.global * 1000) / 10,
+    curator_calibration: curatorCal,
   },
   rows, live: live.slice(0, 40), set_aside_sample: setAside.slice(0, 24), set_aside_total: setAside.length,
 };
@@ -135,7 +157,8 @@ const radar = {
 mkdirSync(out, { recursive: true });
 writeFileSync(join(out, 'board.json'), `${JSON.stringify({ rows: rows.map((r) => ({
   slug: r.slug, name: r.name, rank: r.rank, implied_value_usd: r.implied_value_usd, farm_steps: r.farm_steps,
-  token_odds_pct: r.token_odds, rank_range: [r.rank_lo, r.rank_hi], verdict: r.verdict, cls: r.cls,
+  token_odds_pct: r.token_odds, rank_range: [r.rank_lo, r.rank_hi], verdict: r.verdict,
+  verdict_1pct: r.verdict_1pct, verdict_10pct: r.verdict_10pct, cls: r.cls,
 })) })}\n`);
 writeFileSync(join(out, 'data.js'), `window.RADAR = ${JSON.stringify(radar)};\n`);
 
