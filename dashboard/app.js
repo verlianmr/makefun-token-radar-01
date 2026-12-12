@@ -24,6 +24,30 @@
     var chosen = r.terms === m.terms ? ' class="chosen"' : '';
     return '<tr' + chosen + '><td>' + r.terms + '</td><td>' + r.fold_a_err + '</td><td>' + r.fold_a_rho + '</td><td>' + r.fold_b_err + '</td><td>' + r.fold_b_rho + '</td></tr>';
   }).join('');
+  // ---- verdict sensitivity + curator calibration, computed from the rows themselves ----
+  function vcount(field) {
+    var t = { FARM: 0, THIN: 0, SKIP: 0 };
+    D.rows.forEach(function (r) { t[r[field]]++; });
+    return t;
+  }
+  var v1p = vcount('verdict_1pct'), v10p = vcount('verdict_10pct');
+  var ch1 = 0, ch10 = 0;
+  D.rows.forEach(function (r) { if (r.verdict_1pct !== r.verdict) ch1++; if (r.verdict_10pct !== r.verdict) ch10++; });
+  var sensHtml = '<p><b>Verdict sensitivity.</b> The board\'s verdicts assume a launch hands 5% of implied ' +
+    'value to early users. Read at a 1% allocation instead: FARM ' + v1p.FARM + ' &middot; THIN ' + v1p.THIN +
+    ' &middot; SKIP ' + v1p.SKIP + ' &mdash; ' + ch1 + ' of ' + D.rows.length + ' rows change verdict. At 10%: ' +
+    'FARM ' + v10p.FARM + ' &middot; THIN ' + v10p.THIN + ' &middot; SKIP ' + v10p.SKIP + ' &mdash; ' + ch10 +
+    ' rows change. Every row\'s detail view carries its own three readings, with the expected value at each.</p>';
+  var cc = m.curator_calibration, curHtml = '';
+  if (cc && cc.curator_median_ratio) {
+    curHtml = '<p><b>Curator calibration.</b> The ' + cc.curator_n + ' traded risk-curator protocols\' median ' +
+      'actual/predicted value is ' + cc.curator_median_ratio + ', against ' + cc.other_median_ratio + ' for the ' +
+      'rest of the training set: the fitted model over-predicts curators about ' +
+      (cc.other_median_ratio / cc.curator_median_ratio).toFixed(1) + '&times;. That is too few observations to ' +
+      'carry a calibration of their own, so the radar reports the bias and does not adjust for it &mdash; and ' +
+      'no curator term survived the ablation above.</p>';
+  }
+
   $('modelPanel').innerHTML =
     '<h2>THE MODEL, AND ITS HELD-OUT RECORD</h2>' +
     '<p>Implied value = a regression of log market cap on the snapshot\'s own figures, fitted on the ' + m.train_n +
@@ -33,7 +57,8 @@
     ' (median traded/predicted on the training set). Held-out median error for the chosen model: fold A ' +
     m.chosen.fold_a_err + ' log10, fold B ' + m.chosen.fold_b_err + ' log10. Rank ranges come from 200 seeded ' +
     'bootstrap refits. Token odds: ' + m.odds_global + '% of all 758 protocols record a token; each row shows its own age-and-size bucket\'s rate.</p>' +
-    '<table><tr><th>Term set</th><th>Fold A err</th><th>Fold A rho</th><th>Fold B err</th><th>Fold B rho</th></tr>' + ab + '</table>';
+    '<table><tr><th>Term set</th><th>Fold A err</th><th>Fold A rho</th><th>Fold B err</th><th>Fold B rho</th></tr>' + ab + '</table>' +
+    sensHtml + curHtml;
 
   // ---- board ----
   var cats = {};
@@ -68,7 +93,7 @@
         '<td><span class="name">' + esc(r.name) + '</span><br><span class="slug">' + r.slug + ' · ' + esc(r.category || 'uncategorised') + '</span></td>' +
         '<td><span class="badge ' + (r.cls === 'watchlist' ? 'b-watch' : 'b-cand') + '">' + (r.cls === 'watchlist' ? 'WATCHLIST' : 'BELOW FLOOR') + '</span></td>' +
         '<td class="num">' + fmt(r.tvl_usd) + '</td>' +
-        '<td class="num">' + (r.change_7d === null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d + '%') + '</td>' +
+        '<td class="num ' + (r.change_7d === null || r.change_7d === 0 ? 'flat' : (r.change_7d > 0 ? 'pos' : 'neg')) + '">' + (r.change_7d === null ? '—' : (r.change_7d > 0 ? '+' : '') + r.change_7d + '%') + '</td>' +
         '<td class="num"><b>' + fmt(r.implied_value_usd) + '</b></td>' +
         '<td class="range">' + r.rank_lo + '–' + r.rank_hi + '</td>' +
         '<td class="num">' + r.token_odds + '%</td>' +
@@ -97,6 +122,11 @@
       '<div class="kpi"><b class="v-' + r.verdict + '">' + r.verdict + '</b><span>farm verdict</span></div>' +
       '<div class="kpi"><b>' + fmt(r.cost_usd) + '</b><span>plan cost, ' + r.weeks + ' weeks</span></div>' +
       '<div class="kpi"><b>' + fmt(r.expected_usd) + '</b><span>expected value</span></div>' +
+      '</div>' +
+      '<div class="sens">' +
+      '<div class="kpi"><b class="v-' + r.verdict_1pct + '">' + r.verdict_1pct + '</b><span>verdict at 1% allocation &middot; exp ' + fmt(r.expected_1pct_usd) + '</span></div>' +
+      '<div class="kpi"><b class="v-' + r.verdict + '">' + r.verdict + '</b><span>verdict at 5% &middot; the board reading &middot; exp ' + fmt(r.expected_usd) + '</span></div>' +
+      '<div class="kpi"><b class="v-' + r.verdict_10pct + '">' + r.verdict_10pct + '</b><span>verdict at 10% allocation &middot; exp ' + fmt(r.expected_10pct_usd) + '</span></div>' +
       '</div>' +
       '<div class="stepsTitle">FARM PLAN — ' + r.farm_steps.length + ' STEPS, COSTED</div><ol>' +
       r.farm_steps.map(function (s) { return '<li>' + esc(s) + '</li>'; }).join('') + '</ol></div>';

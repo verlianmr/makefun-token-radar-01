@@ -15,7 +15,6 @@
   <div class="strip" id="strip"></div>
 </header>
 <main>
-  <section class="panel" id="modelPanel"></section>
   <section class="controls" id="controls">
     <input id="q" type="search" placeholder="Search name or slug">
     <select id="fClass">
@@ -49,13 +48,16 @@
     </table>
   </section>
   <section class="detail" id="detail"></section>
+  <section class="panel" id="modelPanel"></section>
   <section class="panel" id="livePanel"></section>
   <section class="panel" id="asidePanel"></section>
   <footer>
     <p>Method: the implied value of every row comes from one regression fitted on the snapshot's own traded
     tokens when this page's program ran; token odds are the traded share of each protocol's age-and-size
     bucket among all 758 protocols. Farm verdicts assume a launch gives 5% of implied value to early users
-    and one active wallet earns 0.1% of that pool. A board's implied value is this entry's own claim.</p>
+    and one active wallet earns 0.1% of that pool. Every row's detail view also reads its verdict at a 1%
+    and a 10% allocation, and the model panel below the board reports the verdict sensitivity across all
+    rows and the curator calibration check. A board's implied value is this entry's own claim.</p>
   </footer>
 </main>
 <script src="../data.js"></script>
